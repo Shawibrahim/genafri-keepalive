@@ -1,0 +1,49 @@
+name: GENAFRI keepalive and settlement tick
+
+on:
+  schedule:
+    - cron: "*/5 * * * *"
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+concurrency:
+  group: genafri-keepalive
+  cancel-in-progress: false
+
+jobs:
+  ping:
+    runs-on: ubuntu-latest
+    timeout-minutes: 6
+    steps:
+      - name: Wake GENAFRI on Render
+        run: |
+          set -euo pipefail
+          curl -fsS --retry 6 --retry-delay 10 --retry-all-errors --max-time 60             https://genafri.onrender.com/health/ | head -c 200
+          echo
+      - name: Run settlement tick
+        env:
+          GENAFRI_TICK_TOKEN: ${{ secrets.GENAFRI_TICK_TOKEN }}
+        run: |
+          set -euo pipefail
+          curl -fsS --retry 3 --retry-delay 8 --retry-all-errors --max-time 120             -X POST https://genafri.onrender.com/tasks/tick/             -H "X-Genafri-Token: ${GENAFRI_TICK_TOKEN}" -o tick.json
+          head -c 300 tick.json
+          echo
+      - name: Monthly repository activity heartbeat
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          set -euo pipefail
+          month="$(date -u +%Y-%m)"
+          last="$(curl -fsS https://raw.githubusercontent.com/${GITHUB_REPOSITORY}/${GITHUB_REF_NAME}/last-activity.txt 2>/dev/null || true)"
+          if [ "${last}" != "${month}" ]; then
+            git clone --depth 1 "https://x-access-token:${GH_TOKEN}@github.com/${GITHUB_REPOSITORY}.git" repo
+            cd repo
+            printf '%s\n' "${month}" > last-activity.txt
+            git config user.name "github-actions[bot]"
+            git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+            git add last-activity.txt
+            git commit -m "chore: keep scheduled keepalive active (${month})"
+            git push
+          fi
